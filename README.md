@@ -28,7 +28,7 @@ No Spotify API key. No Spotify Premium. No setup beyond a single Discord token.
 
 - **Real-time lyrics** — each line fires at the exact timestamp from the LRC file
 - **Zero config** — first launch opens a browser setup page to enter your token
-- **No dropped lines** — a sequential queue retries on rate limits instead of skipping
+- **Low latency** — one long-lived PowerShell watcher replaces per-poll startup, and the status queue skips outdated lines so it never falls behind the music
 - **No dependencies to install** — distributed as a single standalone `.exe`
 - **Free lyrics source** — [LRCLIB](https://lrclib.net), no API key required
 - **No Spotify API** — reads playback via Windows SMTC, works with free accounts
@@ -145,7 +145,7 @@ Using a user token is against Discord's ToS. Use at your own risk.
 Delete `%APPDATA%\discord-lyrics-status\config.json` and relaunch the app.
 
 **Lyrics are not showing / wrong lyrics?**
-LRCLIB may not have the track. The status will fall back to showing the track name and artist.
+LRCLIB may not have the track. The status is only updated while lyrics are playing, so it stays empty when no synced lyrics are found. The app never shows the track name.
 
 ---
 

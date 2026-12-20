@@ -1,8 +1,11 @@
 import { getToken, clearToken } from './config.js';
 
 const API = 'https://discord.com/api/v9/users/@me/settings';
+const REQUEST_TIMEOUT_MS = 15_000;
 
-let lastText = null;
+// undefined = nothing synced with Discord yet (state unknown)
+let lastText = undefined;      // latest text we want shown (null = clear)
+let confirmedText = undefined; // latest text Discord confirmed (null = cleared)
 let _onUnauthorized = null;
 
 /** Register a callback to be called when Discord returns 401. */
@@ -11,12 +14,33 @@ export function onUnauthorized(cb) {
 }
 
 // ── Queue ─────────────────────────────────────────────────────────────────────
-// Each entry: { body, label }
-// Worker sends one at a time; on 429 it waits then retries the SAME entry.
-// New entries always go to the back — no lyrics are ever dropped.
+// Each entry: { token, text, body, label }
+// Worker sends one at a time; on 429 it waits then retries.
+// Only the newest status matters: older waiting entries are dropped so the
+// status never falls behind the music. The entry being sent is never dropped.
 
 const queue = [];
 let processing = false;
+const idleWaiters = [];
+
+function notifyIdle() {
+  while (idleWaiters.length > 0) idleWaiters.shift()();
+}
+
+/** Resolves when the queue is empty, or after timeoutMs at the latest. */
+export function waitForQueue(timeoutMs = 2000) {
+  if (!processing && queue.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    idleWaiters.push(done);
+    setTimeout(done, timeoutMs);
+  });
+}
 
 const SUPER_PROPERTIES = Buffer.from(JSON.stringify({
   os: 'Windows',
@@ -41,6 +65,14 @@ async function processQueue() {
 
   while (queue.length > 0) {
     const entry = queue[0];
+
+    // Discord already shows this exact state (e.g. a duplicate queued line) — skip.
+    if (entry.text === confirmedText) {
+      queue.shift();
+      continue;
+    }
+
+    let ok = false;
     try {
       const res = await fetch(API, {
         method: 'PATCH',
@@ -54,6 +86,7 @@ async function processQueue() {
           'Referer': 'https://discord.com/channels/@me',
         },
         body: JSON.stringify(entry.body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
 
       if (res.status === 429) {
@@ -61,7 +94,11 @@ async function processQueue() {
         const wait = Math.ceil((data.retry_after ?? 1) * 1000);
         console.warn(`[Status] Rate limited — waiting ${wait}ms then retrying…`);
         await new Promise((r) => setTimeout(r, wait));
-        continue; // retry same entry
+        if (queue.length > 1) {
+          // A newer update arrived — do not spend the retry on an outdated line.
+          queue.shift();
+        }
+        continue; // retry same entry (or the newer one)
       }
 
       if (res.status === 401) {
@@ -70,16 +107,21 @@ async function processQueue() {
         // the token (e.g. missing headers), so we check against /users/@me first.
         const check = await fetch('https://discord.com/api/v9/users/@me', {
           headers: { Authorization: entry.token },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         }).catch(() => null);
 
         if (check?.status === 401) {
           // Token is genuinely expired/invalid
           console.error('[Status] Token hết hạn. Mở lại trang thiết lập…');
           queue.length = 0;
-          lastText = null;
+          lastText = undefined;
+          confirmedText = undefined;
           clearToken();
           processing = false;
-          _onUnauthorized?.();
+          notifyIdle();
+          Promise.resolve()
+            .then(() => _onUnauthorized?.())
+            .catch((err) => console.error('[Status] Unauthorized handler error:', err.message));
           return;
         }
 
@@ -89,32 +131,54 @@ async function processQueue() {
         const text = await res.text().catch(() => '');
         console.error(`[Status] PATCH ${res.status}: ${text}`);
       } else {
+        await res.arrayBuffer().catch(() => {}); // free the connection for the next request
         console.log(`[Status] ✓ "${entry.label}"`);
+        confirmedText = entry.text;
+        ok = true;
       }
     } catch (err) {
       console.error('[Status] Fetch error:', err.message);
+    }
+
+    // The update did not go through — go back to the last state Discord confirmed,
+    // so the same text can be sent again later (e.g. a repeated chorus line).
+    if (!ok && lastText === entry.text) {
+      lastText = confirmedText;
     }
 
     queue.shift(); // done with this entry
   }
 
   processing = false;
+  notifyIdle();
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
+function enqueue(entry) {
+  // Only the newest status matters. Drop older updates that are still waiting
+  // so the status does not fall behind the music (never drop the request that
+  // is already being sent).
+  const keep = processing ? 1 : 0;
+  if (queue.length > keep) queue.length = keep;
+  queue.push(entry);
+  processQueue();
+}
+
 export function setCustomStatus(text, emoji = 'musical_note') {
   const token = getToken();
   if (!token) return;
-  if (text === lastText) return; // exact duplicate — skip
 
-  lastText = text;
-  queue.push({
+  const clipped = text.slice(0, 128);
+  if (clipped === lastText) return; // exact duplicate — skip
+
+  lastText = clipped;
+  enqueue({
     token,
-    body: { custom_status: { text: text.slice(0, 128), emoji_name: emoji, expires_at: null } },
+    text: clipped,
+    body: { custom_status: { text: clipped, emoji_name: emoji, expires_at: null } },
     label: text,
   });
-  processQueue();
 }
 
 export function clearCustomStatus() {
@@ -123,8 +187,7 @@ export function clearCustomStatus() {
   if (lastText === null) return;
 
   lastText = null;
-  queue.push({ token, body: { custom_status: null }, label: '(clear)' });
-  processQueue();
+  enqueue({ token, text: null, body: { custom_status: null }, label: '(clear)' });
 }
 
 export function isStatusEnabled() {

@@ -37,8 +37,6 @@ export class LyricScheduler {
     this.#startedAt = Date.now();
     this.#startProgressMs = progressMs;
 
-    let firedImmediate = false;
-
     // Find the last line that has already passed — fire it immediately
     const passedLines = this.#lyrics.filter((l) => l.timeMs <= progressMs);
     if (passedLines.length > 0) {
@@ -46,7 +44,11 @@ export class LyricScheduler {
       // Fire on next tick so callers can set up state first
       const t = setTimeout(() => this.#onLineChange(current), 0);
       this.#timers.push(t);
-      firedImmediate = true;
+    } else if (this.#lyrics.length > 0) {
+      console.log('[Scheduler] No past lines found — waiting for first lyric line.');
+      // Nothing has played yet (start, replay or seek) — clear any old lyric.
+      const t = setTimeout(() => this.#onLineChange({ timeMs: progressMs, text: '' }), 0);
+      this.#timers.push(t);
     }
 
     // Schedule all future lines
@@ -58,10 +60,6 @@ export class LyricScheduler {
         this.#onLineChange(line);
       }, delay);
       this.#timers.push(t);
-    }
-
-    if (!firedImmediate && this.#lyrics.length > 0) {
-      console.log('[Scheduler] No past lines found — waiting for first lyric line.');
     }
   }
 

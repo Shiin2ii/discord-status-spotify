@@ -181,6 +181,7 @@ export function runSetup() {
       try {
         const check = await fetch('https://discord.com/api/v9/users/@me', {
           headers: { Authorization: token },
+          signal: AbortSignal.timeout(10_000),
         });
         if (check.status === 401) {
           return res.json({ ok: false, error: 'Token không hợp lệ (Discord từ chối). Kiểm tra lại.' });
@@ -197,6 +198,10 @@ export function runSetup() {
       saveToken(token);
       res.json({ ok: true });
 
+      // Ignore extra submissions after the first success
+      if (finished) return;
+      finished = true;
+
       // Give browser time to show success screen, then shut down server
       setTimeout(() => {
         server.close();
@@ -205,17 +210,35 @@ export function runSetup() {
     });
 
     let server;
+    let finished = false;
     server = app.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
       const url = `http://127.0.0.1:${port}`;
       console.log(`[Setup] Mở trình duyệt tại ${url}`);
 
-      // Open browser — use cmd /c start on Windows, xdg-open on Linux/macOS
+      // Open browser — cmd on Windows, open on macOS, xdg-open on Linux
+      let cmd;
+      let args;
       if (process.platform === 'win32') {
-        spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+        cmd = 'cmd';
+        args = ['/c', 'start', '', url];
+      } else if (process.platform === 'darwin') {
+        cmd = 'open';
+        args = [url];
       } else {
-        spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+        cmd = 'xdg-open';
+        args = [url];
       }
+      // Ignore spawn errors (e.g. no browser opener) so the app does not crash
+      spawn(cmd, args, { detached: true, stdio: 'ignore' })
+        .on('error', (err) => console.warn(`[Setup] Could not open browser: ${err.message}. Open ${url} manually.`))
+        .unref();
+    });
+
+    server.on('error', (err) => {
+      if (finished) return;
+      finished = true;
+      reject(err);
     });
   });
 }

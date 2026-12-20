@@ -28,7 +28,7 @@ Không cần Spotify API. Không cần Spotify Premium. Chỉ cần Discord User
 
 - **Lyrics realtime** — mỗi dòng hiện đúng thời điểm theo file LRC
 - **Không cần cấu hình** — lần đầu chạy tự mở trình duyệt để nhập token
-- **Không bỏ sót dòng nào** — dùng queue tuần tự, tự retry khi bị rate limit
+- **Độ trễ thấp** — một tiến trình PowerShell chạy liên tục thay vì khởi động lại mỗi lần đọc, và queue bỏ qua các dòng cũ để status không bị trễ theo nhạc
 - **Không cần cài thêm gì** — phân phối dưới dạng file `.exe` standalone
 - **Lyrics miễn phí** — [LRCLIB](https://lrclib.net), không cần API key
 - **Không cần Spotify API** — đọc playback qua Windows SMTC, dùng được với tài khoản free
@@ -145,7 +145,7 @@ Dùng user token vi phạm ToS của Discord. Tự chịu trách nhiệm khi s�
 Xóa file `%APPDATA%\discord-lyrics-status\config.json` rồi chạy lại app.
 
 **Không thấy lyrics / lyrics sai?**
-LRCLIB có thể chưa có bài đó. App sẽ hiển thị tên bài và nghệ sĩ thay thế.
+LRCLIB có thể chưa có bài đó. Status chỉ cập nhật khi lyrics đang phát, nên status sẽ trống khi không tìm thấy lyrics. App không hiển thị tên bài.
 
 ---
 

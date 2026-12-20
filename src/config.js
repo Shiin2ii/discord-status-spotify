@@ -35,6 +35,9 @@ export function getToken() {
  */
 export function clearToken() {
   _cache = null;
+  // Drop the env token for this process too. Otherwise --reset and re-setup
+  // after an expired token would keep using the old env value.
+  delete process.env.DISCORD_USER_TOKEN;
   try {
     if (existsSync(CONFIG_FILE)) {
       const updated = { ...read() };
