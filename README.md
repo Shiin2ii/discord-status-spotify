@@ -50,6 +50,8 @@ Go to the [**Releases**](../../releases) page and download `discord-lyrics-statu
 3. **Enter your Discord User Token** and click *Save & Start*
 4. **Play music** on Spotify — lyrics will appear on your Discord status in real time
 
+> **Important:** Discord now ties a user token to the browser that created it. Get the token from the **same browser** that opened the setup page. If you copy the token from another browser or from the Discord desktop app, Discord will sign the token out within seconds. To use another browser, open the setup address shown on the page in that browser first.
+
 Your token is stored locally at `%APPDATA%\discord-lyrics-status\config.json` and never sent anywhere other than Discord's own API.
 
 ---
@@ -97,11 +99,7 @@ npm install
 npm start
 ```
 
-Alternatively, create a `.env` file to skip the browser setup:
-
-```env
-DISCORD_USER_TOKEN=your_discord_user_token_here
-```
+The setup page runs once because the app must save your browser details together with the token. A `DISCORD_USER_TOKEN` value in `.env` is only used when no token was saved from setup, and the token still has to come from the browser that opened the setup page.
 
 ---
 

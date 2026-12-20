@@ -1,6 +1,8 @@
-import { getToken, clearToken } from './config.js';
+import { getToken, clearToken, getBrowserIdentity } from './config.js';
+import { getDiscordHeaders, invalidateDiscordSession } from './identity.js';
 
 const API = 'https://discord.com/api/v9/users/@me/settings';
+const USERS_ME_API = 'https://discord.com/api/v9/users/@me';
 const REQUEST_TIMEOUT_MS = 15_000;
 
 // undefined = nothing synced with Discord yet (state unknown)
@@ -14,7 +16,7 @@ export function onUnauthorized(cb) {
 }
 
 // ── Queue ─────────────────────────────────────────────────────────────────────
-// Each entry: { token, text, body, label }
+// Each entry: { token, text, body, label, authRetried }
 // Worker sends one at a time; on 429 it waits then retries.
 // Only the newest status matters: older waiting entries are dropped so the
 // status never falls behind the music. The entry being sent is never dropped.
@@ -42,22 +44,18 @@ export function waitForQueue(timeoutMs = 2000) {
   });
 }
 
-const SUPER_PROPERTIES = Buffer.from(JSON.stringify({
-  os: 'Windows',
-  browser: 'Chrome',
-  device: '',
-  system_locale: 'en-US',
-  browser_user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-  browser_version: '124.0.0.0',
-  os_version: '10',
-  referrer: '',
-  referring_domain: '',
-  referrer_current: '',
-  referring_domain_current: '',
-  release_channel: 'stable',
-  client_build_number: 9999,
-  client_event_source: null,
-})).toString('base64');
+function handleInvalidToken(message) {
+  console.error(message);
+  queue.length = 0;
+  lastText = undefined;
+  confirmedText = undefined;
+  clearToken();
+  processing = false;
+  notifyIdle();
+  Promise.resolve()
+    .then(() => _onUnauthorized?.())
+    .catch((err) => console.error('[Status] Unauthorized handler error:', err.message));
+}
 
 async function processQueue() {
   if (processing) return;
@@ -72,19 +70,19 @@ async function processQueue() {
       continue;
     }
 
+    const identity = getBrowserIdentity();
+    if (!identity) {
+      return handleInvalidToken('[Status] Missing browser identity. Re-running setup…');
+    }
+
     let ok = false;
     try {
+      const headers = await getDiscordHeaders(identity, entry.token);
+      headers['Content-Type'] = 'application/json';
+
       const res = await fetch(API, {
         method: 'PATCH',
-        headers: {
-          Authorization: entry.token,
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'X-Super-Properties': SUPER_PROPERTIES,
-          'X-Discord-Locale': 'en-US',
-          'Origin': 'https://discord.com',
-          'Referer': 'https://discord.com/channels/@me',
-        },
+        headers,
         body: JSON.stringify(entry.body),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
@@ -102,27 +100,24 @@ async function processQueue() {
       }
 
       if (res.status === 401) {
-        // Verify if the token itself is actually invalid before clearing it.
-        // The PATCH settings endpoint can return 401 for reasons unrelated to
-        // the token (e.g. missing headers), so we check against /users/@me first.
-        const check = await fetch('https://discord.com/api/v9/users/@me', {
-          headers: { Authorization: entry.token },
+        if (!entry.authRetried) {
+          // The build number, cookies or heartbeat id may be stale.
+          // Refresh them and retry this update once.
+          entry.authRetried = true;
+          invalidateDiscordSession();
+          continue;
+        }
+
+        // Verify with the same browser-matching headers before clearing the token.
+        const checkHeaders = await getDiscordHeaders(identity, entry.token);
+        const check = await fetch(USERS_ME_API, {
+          headers: checkHeaders,
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         }).catch(() => null);
 
         if (check?.status === 401) {
-          // Token is genuinely expired/invalid
-          console.error('[Status] Token hết hạn. Mở lại trang thiết lập…');
-          queue.length = 0;
-          lastText = undefined;
-          confirmedText = undefined;
-          clearToken();
-          processing = false;
-          notifyIdle();
-          Promise.resolve()
-            .then(() => _onUnauthorized?.())
-            .catch((err) => console.error('[Status] Unauthorized handler error:', err.message));
-          return;
+          // Token is genuinely expired/invalid (or was created in another browser)
+          return handleInvalidToken('[Status] Token hết hạn. Mở lại trang thiết lập…');
         }
 
         // Token is fine — PATCH failed for another reason, just skip this entry

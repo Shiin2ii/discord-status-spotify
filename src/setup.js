@@ -1,6 +1,7 @@
 import express from 'express';
 import { spawn } from 'child_process';
 import { saveToken } from './config.js';
+import { captureBrowserIdentity, getDiscordHeaders } from './identity.js';
 
 // ── Setup UI HTML ─────────────────────────────────────────────────────────────
 
@@ -54,6 +55,17 @@ const SETUP_HTML = /* html */ `<!DOCTYPE html>
     }
     .toggle-vis:hover { color: #dbdee1; }
 
+    .same-browser {
+      background: #2b2d31; border: 1.5px solid #f0b232; border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 18px; font-size: 13px; color: #f0b232; line-height: 1.5;
+    }
+    .url-box { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    .url-box code { flex: 1; word-break: break-all; }
+    .url-box button {
+      background: #5865f2; border: none; border-radius: 6px; color: #fff;
+      padding: 5px 10px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+
     .error { color: #f23f42; font-size: 13px; margin-top: 10px; min-height: 18px; }
 
     button.save {
@@ -87,10 +99,18 @@ const SETUP_HTML = /* html */ `<!DOCTYPE html>
     <div id="main-form">
       <div class="steps">
         <strong>Cách lấy User Token:</strong>
-        1. Mở <code>discord.com/app</code> trên trình duyệt<br>
+        1. Mở <code>discord.com/app</code> trên <strong>chính trình duyệt đang mở trang này</strong><br>
         2. Nhấn <code>F12</code> → tab <strong>Network</strong><br>
         3. Làm bất kỳ thao tác nào (ví dụ: đổi server)<br>
         4. Tìm request bất kỳ → <strong>Request Headers</strong> → <code>Authorization</code>
+      </div>
+
+      <div class="same-browser">
+        Discord khóa token theo trình duyệt tạo ra nó. Nếu bạn dùng trình duyệt khác để lấy token, hãy mở địa chỉ này bằng trình duyệt đó rồi nhập token ở đây:
+        <div class="url-box">
+          <code id="setup-url">__SETUP_URL__</code>
+          <button type="button" onclick="copyUrl()">Copy</button>
+        </div>
       </div>
 
       <label for="token">Discord User Token</label>
@@ -119,6 +139,11 @@ const SETUP_HTML = /* html */ `<!DOCTYPE html>
       tokenInput.type = tokenInput.type === 'password' ? 'text' : 'password';
     }
 
+    async function copyUrl() {
+      const url = document.getElementById('setup-url').textContent;
+      try { await navigator.clipboard.writeText(url); } catch {}
+    }
+
     tokenInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') save();
     });
@@ -132,10 +157,14 @@ const SETUP_HTML = /* html */ `<!DOCTYPE html>
       saveBtn.textContent = 'Đang kiểm tra…';
 
       try {
+        const uad = navigator.userAgentData;
+        const hints = uad
+          ? { brands: uad.brands, mobile: uad.mobile, platform: uad.platform, language: navigator.language || '' }
+          : { language: navigator.language || '' };
         const res  = await fetch('/setup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
+          body: JSON.stringify({ token, hints }),
         });
         const data = await res.json();
 
@@ -164,27 +193,36 @@ const SETUP_HTML = /* html */ `<!DOCTYPE html>
  * Resolves with the validated token string.
  */
 export function runSetup() {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const app = express();
     app.use(express.json());
 
-    app.get('/', (_req, res) => res.send(SETUP_HTML));
+    let setupUrl = '';
+    app.get('/', (_req, res) => res.send(SETUP_HTML.replaceAll('__SETUP_URL__', setupUrl || 'http://127.0.0.1')));
 
     app.post('/setup', async (req, res) => {
-      const { token } = req.body ?? {};
+      const { token, hints } = req.body ?? {};
 
       if (!token || typeof token !== 'string' || token.length < 20) {
         return res.json({ ok: false, error: 'Token quá ngắn hoặc không hợp lệ.' });
       }
 
-      // Validate against Discord API
+      // Remember the real browser that submitted this form. Discord kills user
+      // tokens when API requests look like a different client.
+      const identity = captureBrowserIdentity(req.headers, hints ?? {});
+      if (!identity) {
+        return res.json({ ok: false, error: 'Không đọc được thông tin trình duyệt. Hãy thử lại.' });
+      }
+
+      // Validate against Discord API with headers matching this browser.
       try {
+        const headers = await getDiscordHeaders(identity, token);
         const check = await fetch('https://discord.com/api/v9/users/@me', {
-          headers: { Authorization: token },
-          signal: AbortSignal.timeout(10_000),
+          headers,
+          signal: AbortSignal.timeout(15_000),
         });
         if (check.status === 401) {
-          return res.json({ ok: false, error: 'Token không hợp lệ (Discord từ chối). Kiểm tra lại.' });
+          return res.json({ ok: false, error: 'Token không hợp lệ, hoặc token được lấy từ trình duyệt khác. Hãy lấy token từ chính trình duyệt này.' });
         }
         if (!check.ok) {
           return res.json({ ok: false, error: `Discord trả về lỗi ${check.status}. Thử lại sau.` });
@@ -195,7 +233,7 @@ export function runSetup() {
         return res.json({ ok: false, error: 'Không kết nối được Discord. Kiểm tra mạng.' });
       }
 
-      saveToken(token);
+      saveToken(token, identity);
       res.json({ ok: true });
 
       // Ignore extra submissions after the first success
@@ -214,6 +252,7 @@ export function runSetup() {
     server = app.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
       const url = `http://127.0.0.1:${port}`;
+      setupUrl = url;
       console.log(`[Setup] Mở trình duyệt tại ${url}`);
 
       // Open browser — cmd on Windows, open on macOS, xdg-open on Linux

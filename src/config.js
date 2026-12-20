@@ -23,15 +23,23 @@ function read() {
 
 /**
  * Returns the Discord user token.
- * Priority: env var → AppData config.
+ * Priority: token saved from setup → env var.
+ * (The saved token comes with the browser identity it belongs to.)
  */
 export function getToken() {
-  if (process.env.DISCORD_USER_TOKEN) return process.env.DISCORD_USER_TOKEN;
-  return read().userToken || null;
+  return read().userToken || process.env.DISCORD_USER_TOKEN || null;
 }
 
 /**
- * Remove saved token from AppData.
+ * Returns the browser identity saved by setup (User-Agent, client hints, ...),
+ * or null if setup has not been completed yet.
+ */
+export function getBrowserIdentity() {
+  return read().browserIdentity || null;
+}
+
+/**
+ * Remove the saved token and browser identity from AppData.
  */
 export function clearToken() {
   _cache = null;
@@ -42,19 +50,24 @@ export function clearToken() {
     if (existsSync(CONFIG_FILE)) {
       const updated = { ...read() };
       delete updated.userToken;
+      delete updated.browserIdentity;
       writeFileSync(CONFIG_FILE, JSON.stringify(updated, null, 2), 'utf8');
+      _cache = updated;
     }
-  } catch {}
+  } catch {
+    _cache = null;
+  }
   console.log('[Config] Token cleared.');
 }
 
 /**
- * Persist a new token to AppData.
+ * Persist a new token and the browser identity it came from to AppData.
  */
-export function saveToken(token) {
+export function saveToken(token, browserIdentity = null) {
   _cache = null;
   mkdirSync(CONFIG_DIR, { recursive: true });
   const updated = { ...read(), userToken: token };
+  if (browserIdentity) updated.browserIdentity = browserIdentity;
   _cache = updated;
   writeFileSync(CONFIG_FILE, JSON.stringify(updated, null, 2), 'utf8');
   console.log(`[Config] Token saved to ${CONFIG_FILE}`);

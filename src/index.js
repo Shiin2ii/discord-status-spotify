@@ -3,7 +3,7 @@ import { getCurrentTrack, stopWatcher } from './spotify.js';
 import { getLyrics } from './lyrics.js';
 import { setCustomStatus, clearCustomStatus, onUnauthorized, waitForQueue } from './status.js';
 import { LyricScheduler } from './scheduler.js';
-import { getToken, clearToken } from './config.js';
+import { getToken, clearToken, getBrowserIdentity } from './config.js';
 import { runSetup } from './setup.js';
 
 const POLL_INTERVAL_MS = 250;
@@ -209,9 +209,9 @@ async function main() {
     await startPolling();
   });
 
-  // First-run: no token configured → open browser setup page
-  if (!getToken()) {
-    console.log('[Setup] Chưa có token. Đang mở trình duyệt để thiết lập…');
+  // First-run (or old config without browser identity) → open browser setup page
+  if (!getToken() || !getBrowserIdentity()) {
+    console.log('[Setup] Chưa có token hoặc thông tin trình duyệt. Đang mở trình duyệt để thiết lập…');
     await runSetup();
     console.log('[Setup] ✓ Thiết lập xong. Bắt đầu theo dõi nhạc.\n');
   } else {

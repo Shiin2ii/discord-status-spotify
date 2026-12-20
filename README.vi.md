@@ -50,6 +50,8 @@ Vào trang [**Releases**](../../releases) và tải file `discord-lyrics-status.
 3. **Nhập Discord User Token** rồi nhấn *Lưu và khởi động*
 4. **Phát nhạc** trên Spotify — lyrics sẽ hiện lên Discord status theo thời gian thực
 
+> **Quan trọng:** Discord hiện khóa token theo trình duyệt tạo ra nó. Hãy lấy token từ **chính trình duyệt** đã mở trang setup. Nếu bạn lấy token từ trình duyệt khác hoặc từ app Discord desktop, Discord sẽ đăng xuất token chỉ sau vài giây. Muốn dùng trình duyệt khác, hãy mở địa chỉ setup hiển thị trên trang bằng trình duyệt đó trước.
+
 Token của bạn được lưu cục bộ tại `%APPDATA%\discord-lyrics-status\config.json`, không gửi đi đâu ngoài API của Discord.
 
 ---
@@ -97,11 +99,7 @@ npm install
 npm start
 ```
 
-Hoặc tạo file `.env` để bỏ qua bước setup trên trình duyệt:
-
-```env
-DISCORD_USER_TOKEN=your_discord_user_token_here
-```
+Trang setup chạy một lần vì app cần lưu thông tin trình duyệt cùng với token. Giá trị `DISCORD_USER_TOKEN` trong `.env` chỉ được dùng khi chưa có token lưu từ setup, và token vẫn phải được lấy từ chính trình duyệt đã mở trang setup.
 
 ---
 
