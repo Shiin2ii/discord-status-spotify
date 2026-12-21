@@ -53,6 +53,11 @@ function parseLRC(lrc) {
   return lines.sort((a, b) => a.timeMs - b.timeMs);
 }
 
+/** True when a LRCLIB record has non-empty synced (LRC) lyrics. */
+function hasSyncedLyrics(record) {
+  return typeof record?.syncedLyrics === 'string' && record.syncedLyrics.length > 0;
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -68,7 +73,9 @@ async function searchLyrics(trackName, artistName, durationMs) {
   const res = await fetch(`${BASE_URL}/search?${params}`, {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
-  if (!res.ok) return null;
+  // Throw on HTTP errors (429, 5xx, …) so the caller does not cache this
+  // as a final "not found" — it should retry later.
+  if (!res.ok) throw new Error(`LRCLIB search HTTP ${res.status}`);
 
   const results = await res.json();
   if (!Array.isArray(results)) return null;
@@ -127,10 +134,15 @@ export async function getLyrics(trackId, trackName, artistName, albumName = '', 
       throw new Error(`LRCLIB HTTP ${res.status}`);
     } else {
       data = await res.json();
+      // The exact match can be a plain-lyrics-only record while another
+      // LRCLIB entry for the same song has synced lyrics — search for one.
+      if (!hasSyncedLyrics(data)) {
+        data = await searchLyrics(trackName, artistName, durationMs);
+      }
     }
 
-    if (!data?.syncedLyrics) {
-      console.log(`[Lyrics] Not found on LRCLIB (or no synced lyrics): "${trackName}" by ${artistName}`);
+    if (!hasSyncedLyrics(data)) {
+      console.log(`[Lyrics] No synced lyrics on LRCLIB for "${trackName}" by ${artistName}`);
       cacheSet(trackId, null);
       return null;
     }
