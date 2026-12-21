@@ -58,6 +58,16 @@ function hasSyncedLyrics(record) {
   return typeof record?.syncedLyrics === 'string' && record.syncedLyrics.length > 0;
 }
 
+// ── Text filter ───────────────────────────────────────────────────────────────
+
+// The n-word with a soft "a" or a hard "r", including plurals and slang forms.
+const N_WORD = /\bn+i+g{2,}[ae]h?r?[sz]?\b/gi;
+
+/** Replace each letter of the n-word (soft "a" and hard "r" forms) with "*". */
+export function censorText(text) {
+  return text.replace(N_WORD, (match) => '*'.repeat(match.length));
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { getCurrentTrack, stopWatcher } from './spotify.js';
-import { getLyrics } from './lyrics.js';
+import { getLyrics, censorText } from './lyrics.js';
 import { setCustomStatus, clearCustomStatus, onUnauthorized, waitForQueue } from './status.js';
 import { LyricScheduler } from './scheduler.js';
 import { getToken, clearToken, getBrowserIdentity } from './config.js';
@@ -36,7 +36,7 @@ function stopScheduler() {
 // ── Lyric change handler ──────────────────────────────────────────────────────
 
 async function onLineChange(line) {
-  const text = line.text?.trim() || '';
+  const text = censorText(line.text?.trim() || '');
 
   // Instrumental / empty line: no lyrics playing → clear the status.
   if (!text) {
