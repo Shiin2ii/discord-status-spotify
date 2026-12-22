@@ -5,6 +5,12 @@ const API = 'https://discord.com/api/v9/users/@me/settings';
 const USERS_ME_API = 'https://discord.com/api/v9/users/@me';
 const REQUEST_TIMEOUT_MS = 15_000;
 
+// Discord limits how often custom status can change. Wait for reset on 429,
+// respect rate-limit headers, and keep a small gap between PATCH requests.
+const MIN_PATCH_GAP_MS = 1_500;
+const MAX_PATCH_GAP_MS = 5_000;
+const RATE_LIMIT_BUFFER_MS = 250;
+
 // undefined = nothing synced with Discord yet (state unknown)
 let lastKey = undefined;             // latest state we want shown
 let confirmedKey = undefined;        // latest state Discord confirmed
@@ -13,6 +19,10 @@ let lastConfirmedWasLyric = false;   // true when lastConfirmedStatus is a lyric
 let savedStatus = null;              // user's own status — restored when lyrics stop
 let savedStatusLoaded = false;
 let _onUnauthorized = null;
+
+let rateLimitUntil = 0;
+let nextPatchAt = 0;
+let patchGapMs = MIN_PATCH_GAP_MS;
 
 /** Register a callback to be called when Discord returns 401. */
 export function onUnauthorized(cb) {
@@ -75,9 +85,78 @@ function restoreBody() {
   return { custom_status: normalizeCustomStatus(savedStatus) };
 }
 
+// ── Rate-limit helpers ────────────────────────────────────────────────────────
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getHeader(res, name) {
+  const headers = res?.headers;
+  if (!headers || typeof headers.get !== 'function') return null;
+  try {
+    return headers.get(name);
+  } catch {
+    return null;
+  }
+}
+
+function getHeaderNumber(res, name) {
+  const raw = getHeader(res, name);
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Read remaining/reset headers so the next request waits before hitting 429. */
+function noteRatelimitHeaders(res) {
+  const remaining = getHeaderNumber(res, 'x-ratelimit-remaining');
+  if (remaining === null || remaining > 0) return;
+
+  const resetAfter = getHeaderNumber(res, 'x-ratelimit-reset-after');
+  if (resetAfter !== null && resetAfter > 0) {
+    rateLimitUntil = Math.max(
+      rateLimitUntil,
+      Date.now() + resetAfter * 1000 + RATE_LIMIT_BUFFER_MS
+    );
+    return;
+  }
+
+  const reset = getHeaderNumber(res, 'x-ratelimit-reset');
+  if (reset !== null && reset > 0) {
+    rateLimitUntil = Math.max(rateLimitUntil, reset * 1000 + RATE_LIMIT_BUFFER_MS);
+  }
+}
+
+/** Wait time from the 429 body or headers, in milliseconds. */
+function retryAfterMs(res, data) {
+  const values = [
+    data?.retry_after,
+    getHeader(res, 'retry-after'),
+    getHeader(res, 'x-ratelimit-reset-after'),
+  ]
+    .map((raw) => {
+      if (raw === null || raw === undefined || raw === '') return null;
+      const value = Number(raw);
+      return Number.isFinite(value) && value >= 0 ? value : null;
+    })
+    .filter((value) => value !== null);
+
+  const seconds = values.length > 0 ? Math.max(...values) : 1;
+  return Math.ceil(seconds * 1000);
+}
+
+/** Block requests until the cooldown ends and slow future PATCHes down. */
+function applyRateLimit(waitMs) {
+  rateLimitUntil = Math.max(rateLimitUntil, Date.now() + waitMs + RATE_LIMIT_BUFFER_MS);
+  // Repeated limits widen the gap between updates, up to 5 seconds.
+  patchGapMs = Math.min(MAX_PATCH_GAP_MS, Math.max(patchGapMs + 1_000, waitMs, 3_000));
+}
+
 // ── Queue ─────────────────────────────────────────────────────────────────────
 // Each entry: { token, kind, key, body, label, authRetried }
-// Worker sends one at a time; on 429 it waits then retries.
+// kind: 'lyric' | 'restore' | 'refresh'
+// Worker sends one at a time; on 429 it waits then retries the newest state.
 // Only the newest status matters: older waiting entries are dropped so the
 // status never falls behind the music. The entry being sent is never dropped.
 
@@ -126,17 +205,80 @@ function adoptRestoreKey(entry) {
   confirmedKey = entry.key;
 }
 
+/** GET the live status. Never throws; returns { ok, status } or an error reason. */
+async function readCurrentStatus(headers) {
+  try {
+    const res = await fetch(API, {
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    noteRatelimitHeaders(res);
+
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      applyRateLimit(retryAfterMs(res, data));
+      return { ok: false, rateLimited: true };
+    }
+    if (!res.ok) {
+      await res.arrayBuffer().catch(() => {});
+      return { ok: false, httpStatus: res.status };
+    }
+
+    const data = await res.json();
+    return { ok: true, status: normalizeCustomStatus(data?.custom_status) };
+  } catch (err) {
+    console.warn(`[Status] Could not read current status: ${err.message}`);
+    return { ok: false };
+  }
+}
+
+function adoptLiveStatus(entry, status) {
+  const changed = !savedStatusLoaded || !sameStatus(status, savedStatus);
+  savedStatus = status;
+  savedStatusLoaded = true;
+  adoptRestoreKey(entry);
+  lastConfirmedStatus = savedStatus;
+  lastConfirmedWasLyric = false;
+  if (!changed) return;
+  console.log(
+    savedStatus
+      ? `[Status] Saved your current status to restore later: "${describeStatus(savedStatus)}"`
+      : '[Status] Your current status is empty.'
+  );
+}
+
+function gateTimeFor(entry) {
+  const patchGate = entry.kind === 'refresh' ? 0 : nextPatchAt;
+  return Math.max(rateLimitUntil, patchGate);
+}
+
 async function processQueue() {
   if (processing) return;
   processing = true;
 
   while (queue.length > 0) {
-    const entry = queue[0];
+    let entry = queue[0];
 
     // Discord already shows this exact state (e.g. a duplicate queued line) — skip.
     if (entry.kind === 'lyric' && entry.key === confirmedKey) {
       queue.shift();
       continue;
+    }
+
+    // Wait for Discord cooldown and update pacing. If a newer state arrives
+    // during the wait, only the newest one matters.
+    const gate = gateTimeFor(entry);
+    if (gate > Date.now()) {
+      await sleep(gate - Date.now());
+      if (queue.length > 1) {
+        queue.shift();
+        continue;
+      }
+      entry = queue[0];
+      if (entry.kind === 'lyric' && entry.key === confirmedKey) {
+        queue.shift();
+        continue;
+      }
     }
 
     const identity = getBrowserIdentity();
@@ -148,126 +290,125 @@ async function processQueue() {
     let ok = false;
     try {
       const headers = await getDiscordHeaders(identity, entry.token);
-      let body = entry.body;
-      let skipPatch = false;
 
-      if (entry.kind === 'restore') {
-        // Read the live status first. If the user changed it themselves,
-        // keep that new status as the one to restore later.
-        let current;
-        try {
+      if (entry.kind === 'refresh') {
+        // Only read while idle. This picks up a status the user changed
+        // themselves without sending a PATCH.
+        const read = await readCurrentStatus(headers);
+        if (read.ok) {
+          if (lastKey === entry.key) adoptLiveStatus(entry, read.status);
+        } else if (read.rateLimited) {
+          console.warn('[Status] Rate limited while checking your status. Slowing down.');
+        } else if (read.httpStatus) {
+          console.warn(`[Status] Could not read your current status (HTTP ${read.httpStatus}).`);
+        }
+        ok = true;
+      } else {
+        let body = entry.body;
+        let skipPatch = false;
+
+        if (entry.kind === 'restore') {
+          if (savedStatusLoaded) {
+            // Saved status is known: restore it with one PATCH, no extra GET.
+            body = restoreBody();
+          } else {
+            // Startup read failed. Try once to capture the live status before
+            // overwriting it, then fall back to clearing.
+            const read = await readCurrentStatus(headers);
+            if (read.ok) {
+              const current = read.status;
+              if (sameStatus(current, savedStatus)) {
+                adoptLiveStatus(entry, current);
+                skipPatch = true;
+                ok = true;
+              } else if (
+                lastConfirmedWasLyric &&
+                lastConfirmedStatus != null &&
+                current !== null &&
+                (current.text ?? '') === (lastConfirmedStatus.text ?? '')
+              ) {
+                body = restoreBody();
+              } else {
+                adoptLiveStatus(entry, current);
+                skipPatch = true;
+                ok = true;
+              }
+            } else {
+              // Could not read it — restore the last status we know.
+              body = restoreBody();
+            }
+          }
+        }
+
+        if (!skipPatch) {
+          headers['Content-Type'] = 'application/json';
           const res = await fetch(API, {
+            method: 'PATCH',
             headers,
+            body: JSON.stringify(body),
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           });
-          if (res.ok) {
-            const data = await res.json();
-            current = normalizeCustomStatus(data?.custom_status);
-          } else {
-            await res.arrayBuffer().catch(() => {});
-          }
-        } catch (err) {
-          console.warn(`[Status] Could not read current status: ${err.message}`);
-        }
+          noteRatelimitHeaders(res);
+          nextPatchAt = Date.now() + patchGapMs;
 
-        if (current === undefined) {
-          // Could not read it — restore the last status we know.
-          body = restoreBody();
-        } else if (sameStatus(current, savedStatus)) {
-          // Discord already shows the user's own status.
-          adoptRestoreKey(entry);
-          lastConfirmedStatus = savedStatus;
-          lastConfirmedWasLyric = false;
-          skipPatch = true;
-          ok = true;
-        } else if (
-          lastConfirmedWasLyric &&
-          lastConfirmedStatus != null &&
-          current !== null &&
-          (current.text ?? '') === (lastConfirmedStatus.text ?? '')
-        ) {
-          // Current status is the lyric we set — put the user's status back.
-          body = restoreBody();
-        } else {
-          // The user set a new status themselves — keep it and remember it.
-          savedStatus = current;
-          savedStatusLoaded = true;
-          adoptRestoreKey(entry);
-          lastConfirmedStatus = savedStatus;
-          lastConfirmedWasLyric = false;
-          skipPatch = true;
-          ok = true;
-          console.log(
-            savedStatus
-              ? `[Status] Saved your current status to restore later: "${describeStatus(savedStatus)}"`
-              : '[Status] Your current status is empty.'
-          );
-        }
-      }
-
-      if (!skipPatch) {
-        headers['Content-Type'] = 'application/json';
-        const res = await fetch(API, {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-
-        if (res.status === 429) {
-          const data = await res.json().catch(() => ({}));
-          const wait = Math.ceil((data.retry_after ?? 1) * 1000);
-          console.warn(`[Status] Rate limited — waiting ${wait}ms then retrying…`);
-          await new Promise((r) => setTimeout(r, wait));
-          if (queue.length > 1) {
-            // A newer update arrived — do not spend the retry on an outdated line.
-            queue.shift();
-          }
-          continue; // retry same entry (or the newer one)
-        }
-
-        if (res.status === 401) {
-          if (!entry.authRetried) {
-            // The build number, cookies or heartbeat id may be stale.
-            // Refresh them and retry this update once.
-            entry.authRetried = true;
-            invalidateDiscordSession();
+          if (res.status === 429) {
+            const data = await res.json().catch(() => ({}));
+            const waitMs = retryAfterMs(res, data);
+            applyRateLimit(waitMs);
+            nextPatchAt = Date.now() + patchGapMs;
+            const gateWait = Math.max(rateLimitUntil, nextPatchAt) - Date.now();
+            const waitSeconds = Math.max(1, Math.ceil(gateWait / 1000));
+            console.warn(`[Status] Rate limited — waiting ${waitSeconds}s before the next update…`);
+            if (queue.length > 1) {
+              // A newer update is waiting — after the cooldown send that one.
+              queue.shift();
+            }
             continue;
           }
 
-          // Verify with the same browser-matching headers before clearing the token.
-          const checkHeaders = await getDiscordHeaders(identity, entry.token);
-          const check = await fetch(USERS_ME_API, {
-            headers: checkHeaders,
-            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          }).catch(() => null);
+          if (res.status === 401) {
+            if (!entry.authRetried) {
+              // The build number, cookies or heartbeat id may be stale.
+              // Refresh them and retry this update once.
+              entry.authRetried = true;
+              invalidateDiscordSession();
+              continue;
+            }
 
-          if (check?.status === 401) {
-            // Token is genuinely expired/invalid (or was created in another browser)
-            return handleInvalidToken('[Status] Token hết hạn. Mở lại trang thiết lập…');
-          }
+            // Verify with the same browser-matching headers before clearing the token.
+            const checkHeaders = await getDiscordHeaders(identity, entry.token);
+            const check = await fetch(USERS_ME_API, {
+              headers: checkHeaders,
+              signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            }).catch(() => null);
 
-          // Token is fine — PATCH failed for another reason, just skip this entry
-          console.warn('[Status] PATCH settings bị từ chối (401) nhưng token vẫn hợp lệ — bỏ qua.');
-        } else if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          console.error(`[Status] PATCH ${res.status}: ${text}`);
-        } else {
-          await res.arrayBuffer().catch(() => {}); // free the connection for the next request
-          confirmedKey = entry.key;
-          lastConfirmedStatus = normalizeCustomStatus(body.custom_status);
-          lastConfirmedWasLyric = entry.kind === 'lyric';
-          ok = true;
+            if (check?.status === 401) {
+              // Token is genuinely expired/invalid (or was created in another browser)
+              return handleInvalidToken('[Status] Token hết hạn. Mở lại trang thiết lập…');
+            }
 
-          if (entry.kind === 'restore') {
-            const restored = normalizeCustomStatus(body.custom_status);
-            console.log(
-              restored
-                ? `[Status] ✓ Restored your status: "${describeStatus(restored)}"`
-                : '[Status] ✓ Status cleared (no saved status)'
-            );
+            // Token is fine — PATCH failed for another reason, just skip this entry
+            console.warn('[Status] PATCH settings bị từ chối (401) nhưng token vẫn hợp lệ — bỏ qua.');
+          } else if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            console.error(`[Status] PATCH ${res.status}: ${text}`);
           } else {
-            console.log(`[Status] ✓ "${entry.label}"`);
+            await res.arrayBuffer().catch(() => {}); // free the connection for the next request
+            confirmedKey = entry.key;
+            lastConfirmedStatus = normalizeCustomStatus(body.custom_status);
+            lastConfirmedWasLyric = entry.kind === 'lyric';
+            ok = true;
+
+            if (entry.kind === 'restore') {
+              const restored = normalizeCustomStatus(body.custom_status);
+              console.log(
+                restored
+                  ? `[Status] ✓ Restored your status: "${describeStatus(restored)}"`
+                  : '[Status] ✓ Status cleared (no saved status)'
+              );
+            } else {
+              console.log(`[Status] ✓ "${entry.label}"`);
+            }
           }
         }
       }
@@ -291,6 +432,11 @@ async function processQueue() {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 function enqueue(entry) {
+  // A refresh only reads the status; one pending check is enough.
+  if (entry.kind === 'refresh' && queue.some((e) => e.kind === 'refresh' && e.key === entry.key)) {
+    return;
+  }
+
   // Only the newest status matters. Drop older updates that are still waiting
   // so the status does not fall behind the music (never drop the request that
   // is already being sent).
@@ -312,12 +458,20 @@ export async function loadSavedStatus() {
   if (!token || !identity) return;
 
   try {
+    if (rateLimitUntil > Date.now()) await sleep(rateLimitUntil - Date.now());
     const headers = await getDiscordHeaders(identity, token);
     const res = await fetch(API, {
       headers,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
+    noteRatelimitHeaders(res);
 
+    if (res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      applyRateLimit(retryAfterMs(res, data));
+      console.warn('[Status] Rate limited while reading your status. It will be checked again later.');
+      return;
+    }
     if (!res.ok) {
       await res.arrayBuffer().catch(() => {});
       console.warn(`[Status] Could not read your current status (HTTP ${res.status}).`);
@@ -331,6 +485,8 @@ export async function loadSavedStatus() {
     savedStatusLoaded = true;
     lastConfirmedStatus = savedStatus;
     lastConfirmedWasLyric = false;
+    lastKey = restoreKey(savedStatus);
+    confirmedKey = lastKey;
     console.log(
       savedStatus
         ? `[Status] Will restore your status later: "${describeStatus(savedStatus)}"`
@@ -362,7 +518,7 @@ export function setCustomStatus(text, emoji = 'musical_note') {
 /**
  * Stop showing lyrics and restore the user's own custom status.
  * Pass { refresh: true } when playback starts or stops so a status the user
- * changed while idle is picked up too.
+ * changed while idle is picked up with one extra GET (no PATCH).
  */
 export function clearCustomStatus({ refresh = false } = {}) {
   const token = getToken();
@@ -370,17 +526,16 @@ export function clearCustomStatus({ refresh = false } = {}) {
 
   const key = restoreKey(savedStatus);
   const showingLyrics = lastKey !== key;
+
+  if (!showingLyrics) {
+    if (!refresh) return;
+    // Already showing the user's status. Check Discord for a manual change.
+    enqueue({ token, kind: 'refresh', key, label: restoreLabel(savedStatus) });
+    return;
+  }
+
   lastKey = key;
-
-  // Already showing the user's status and no refresh was asked for — nothing to do.
-  if (!showingLyrics && !refresh) return;
-
-  enqueue({
-    token,
-    kind: 'restore',
-    key,
-    label: restoreLabel(savedStatus),
-  });
+  enqueue({ token, kind: 'restore', key, label: restoreLabel(savedStatus) });
 }
 
 export function isStatusEnabled() {

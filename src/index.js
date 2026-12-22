@@ -230,7 +230,7 @@ process.on('SIGINT', async () => {
   stopScheduler();
   stopWatcher();
   clearCustomStatus();
-  await waitForQueue(5_000);
+  await waitForQueue(8_000);
   process.exit(0);
 });
 
