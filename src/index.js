@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { getCurrentTrack, stopWatcher } from './spotify.js';
 import { getLyrics, censorText } from './lyrics.js';
-import { setCustomStatus, clearCustomStatus, onUnauthorized, waitForQueue } from './status.js';
+import { setCustomStatus, clearCustomStatus, onUnauthorized, waitForQueue, loadSavedStatus } from './status.js';
 import { LyricScheduler } from './scheduler.js';
 import { getToken, clearToken, getBrowserIdentity } from './config.js';
 import { runSetup } from './setup.js';
@@ -38,7 +38,7 @@ function stopScheduler() {
 async function onLineChange(line) {
   const text = censorText(line.text?.trim() || '');
 
-  // Instrumental / empty line: no lyrics playing → clear the status.
+  // Instrumental / empty line: no lyrics playing → restore the user's status.
   if (!text) {
     clearCustomStatus();
     return;
@@ -118,11 +118,11 @@ async function poll() {
     // ── Nothing playing ──────────────────────────────────────────────────────
     if (!track || !track.isPlaying) {
       if (currentTrackId !== null) {
-        console.log('[Main] Playback stopped or paused. Clearing status.');
+        console.log('[Main] Playback stopped or paused. Restoring your status.');
         stopScheduler();
         currentTrackId = null;
         lyricsRetryAt = 0;
-        clearCustomStatus();
+        clearCustomStatus({ refresh: true });
       }
 
       lastPollTime = now;
@@ -135,8 +135,8 @@ async function poll() {
 
       currentTrackId = track.trackId;
       stopScheduler();
-      // Remove the previous track's lyric. Status stays empty until a lyric plays.
-      clearCustomStatus();
+      // Remove the previous track's lyric. The user's own status shows until a lyric plays.
+      clearCustomStatus({ refresh: true });
       lyricsRetryAt = 0;
       void loadLyrics(track);
     }
@@ -206,6 +206,7 @@ async function main() {
     console.log('\n[Setup] Token hết hạn. Mở trình duyệt để nhập token mới…');
     await runSetup();
     console.log('[Setup] ✓ Token mới đã lưu. Tiếp tục theo dõi nhạc.\n');
+    await loadSavedStatus();
     await startPolling();
   });
 
@@ -218,17 +219,18 @@ async function main() {
     console.log('   Token: OK  |  Nhấn Ctrl+C để dừng.\n');
   }
 
+  await loadSavedStatus();
   await startPolling();
 }
 
-// Handle graceful shutdown — wait for the clear request to finish before exiting
+// Handle graceful shutdown — wait for the status restore to finish before exiting
 process.on('SIGINT', async () => {
   console.log('\n[Main] Shutting down…');
   if (pollInterval) clearInterval(pollInterval);
   stopScheduler();
   stopWatcher();
   clearCustomStatus();
-  await waitForQueue(2_000);
+  await waitForQueue(5_000);
   process.exit(0);
 });
 
