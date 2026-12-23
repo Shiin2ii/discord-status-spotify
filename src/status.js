@@ -11,6 +11,11 @@ const MIN_PATCH_GAP_MS = 1_500;
 const MAX_PATCH_GAP_MS = 5_000;
 const RATE_LIMIT_BUFFER_MS = 250;
 
+// Discord custom status text limit. Lyric lines that arrive faster than the
+// update gap are joined with this separator so no line is skipped.
+const MAX_STATUS_TEXT_LENGTH = 128;
+const LYRIC_JOINER = ' / ';
+
 // undefined = nothing synced with Discord yet (state unknown)
 let lastKey = undefined;             // latest state we want shown
 let confirmedKey = undefined;        // latest state Discord confirmed
@@ -73,6 +78,41 @@ function restoreKey(status) {
 
 function lyricKey(text, emoji) {
   return `lyric:${emoji}:${text}`;
+}
+
+/** Join lyric lines and keep the newest ones within Discord's 128-char limit. */
+function fitLyricLines(parts) {
+  let start = 0;
+  let text = parts.join(LYRIC_JOINER);
+  while (text.length > MAX_STATUS_TEXT_LENGTH && start < parts.length - 1) {
+    start++;
+    text = parts.slice(start).join(LYRIC_JOINER);
+  }
+  text = text.slice(0, MAX_STATUS_TEXT_LENGTH);
+  // Keep only the lines that are still in the text.
+  const kept = parts.slice(start);
+  if (kept.length === 1) kept[0] = text;
+  return { text, parts: kept };
+}
+
+function makeLyricEntry(token, parts, emoji = 'musical_note') {
+  const fitted = fitLyricLines(parts);
+  return {
+    token,
+    kind: 'lyric',
+    emoji,
+    parts: fitted.parts,
+    key: lyricKey(fitted.text, emoji),
+    body: { custom_status: { text: fitted.text, emoji_name: emoji, expires_at: null } },
+    label: fitted.text,
+  };
+}
+
+/** Join a newer lyric line with an older pending one if they fit. */
+function mergeLyricEntries(older, newer) {
+  const merged = makeLyricEntry(newer.token, [...older.parts, ...newer.parts], newer.emoji);
+  merged.authRetried = Boolean(older.authRetried || newer.authRetried);
+  return merged;
 }
 
 function restoreLabel(status) {
@@ -156,9 +196,11 @@ function applyRateLimit(waitMs) {
 // ── Queue ─────────────────────────────────────────────────────────────────────
 // Each entry: { token, kind, key, body, label, authRetried }
 // kind: 'lyric' | 'restore' | 'refresh'
+// Lyric entries also keep `parts` (the lines joined in the text).
 // Worker sends one at a time; on 429 it waits then retries the newest state.
-// Only the newest status matters: older waiting entries are dropped so the
-// status never falls behind the music. The entry being sent is never dropped.
+// Only the newest status matters: waiting lyric lines are joined (up to 128
+// chars) so nothing is skipped, and other older waiting states are dropped.
+// The entry being sent is never dropped.
 
 const queue = [];
 let processing = false;
@@ -271,7 +313,14 @@ async function processQueue() {
     if (gate > Date.now()) {
       await sleep(gate - Date.now());
       if (queue.length > 1) {
-        queue.shift();
+        // Lines queued during the wait are joined, not dropped, so no lyric
+        // is skipped. Other newer states replace the older waiting one.
+        while (queue.length > 1 && queue[0].kind === 'lyric' && queue[1].kind === 'lyric') {
+          const merged = mergeLyricEntries(queue[0], queue[1]);
+          queue.splice(0, 2, merged);
+          lastKey = merged.key;
+        }
+        if (queue.length > 1) queue.shift();
         continue;
       }
       entry = queue[0];
@@ -360,8 +409,15 @@ async function processQueue() {
             const waitSeconds = Math.max(1, Math.ceil(gateWait / 1000));
             console.warn(`[Status] Rate limited — waiting ${waitSeconds}s before the next update…`);
             if (queue.length > 1) {
-              // A newer update is waiting — after the cooldown send that one.
-              queue.shift();
+              // A newer update is waiting — after the cooldown send that one,
+              // joined with this lyric if both are lyrics.
+              if (entry.kind === 'lyric' && queue[1].kind === 'lyric') {
+                const merged = mergeLyricEntries(entry, queue[1]);
+                queue.splice(0, 2, merged);
+                lastKey = merged.key;
+              } else {
+                queue.shift();
+              }
             }
             continue;
           }
@@ -422,7 +478,14 @@ async function processQueue() {
       lastKey = confirmedKey;
     }
 
-    queue.shift(); // done with this entry
+    if (!ok && entry.kind === 'lyric' && queue.length > 1 && queue[1].kind === 'lyric') {
+      // Keep the failed lines together with the newer lyric so none are skipped.
+      const merged = mergeLyricEntries(entry, queue[1]);
+      queue.splice(0, 2, merged);
+      lastKey = merged.key;
+    } else {
+      queue.shift(); // done with this entry
+    }
   }
 
   processing = false;
@@ -432,16 +495,29 @@ async function processQueue() {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 function enqueue(entry) {
-  // A refresh only reads the status; one pending check is enough.
-  if (entry.kind === 'refresh' && queue.some((e) => e.kind === 'refresh' && e.key === entry.key)) {
+  // A refresh only reads the status while idle. Skip it when an update is
+  // already queued or being sent.
+  if (entry.kind === 'refresh') {
+    if (queue.length > 0) return;
+    queue.push(entry);
+    processQueue();
     return;
   }
 
-  // Only the newest status matters. Drop older updates that are still waiting
-  // so the status does not fall behind the music (never drop the request that
-  // is already being sent).
+  // Only the newest status matters. Never drop the request that is already
+  // being sent (queue[0] while processing). A waiting lyric is joined with
+  // the new lyric so no line is skipped; other waiting states are replaced.
   const keep = processing ? 1 : 0;
-  if (queue.length > keep) queue.length = keep;
+  if (queue.length > keep) {
+    const last = queue[queue.length - 1];
+    if (entry.kind === 'lyric' && last.kind === 'lyric') {
+      queue[queue.length - 1] = mergeLyricEntries(last, entry);
+      lastKey = queue[queue.length - 1].key;
+      processQueue();
+      return;
+    }
+    queue.length = keep;
+  }
   queue.push(entry);
   processQueue();
 }
@@ -501,18 +577,12 @@ export function setCustomStatus(text, emoji = 'musical_note') {
   const token = getToken();
   if (!token) return;
 
-  const clipped = text.slice(0, 128);
+  const clipped = text.slice(0, MAX_STATUS_TEXT_LENGTH);
   const key = lyricKey(clipped, emoji);
   if (key === lastKey) return; // exact duplicate — skip
 
   lastKey = key;
-  enqueue({
-    token,
-    kind: 'lyric',
-    key,
-    body: { custom_status: { text: clipped, emoji_name: emoji, expires_at: null } },
-    label: text,
-  });
+  enqueue(makeLyricEntry(token, [clipped], emoji));
 }
 
 /**

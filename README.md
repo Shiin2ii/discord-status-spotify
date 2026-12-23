@@ -29,7 +29,7 @@ No Spotify API key. No Spotify Premium. No setup beyond a single Discord token.
 - **Real-time lyrics** — each line fires at the exact timestamp from the LRC file
 - **Restores your status** — remembers your own Discord custom status and puts it back when lyrics pause or stop
 - **Zero config** — first launch opens a browser setup page to enter your token
-- **Low latency** — one long-lived PowerShell watcher replaces per-poll startup, and the status queue skips outdated lines so it never falls behind the music
+- **Low latency** — one long-lived PowerShell watcher replaces per-poll startup. Fast lyric lines are joined under Discord's 128-character limit, so no line is skipped when updates must be spaced out
 - **No dependencies to install** — distributed as a single standalone `.exe`
 - **Free lyrics source** — [LRCLIB](https://lrclib.net), no API key required
 - **No Spotify API** — reads playback via Windows SMTC, works with free accounts
