@@ -7,7 +7,8 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 // Discord limits how often custom status can change. Wait for reset on 429,
 // respect rate-limit headers, and keep a small gap between PATCH requests.
-const MIN_PATCH_GAP_MS = 1_500;
+// The gap starts at 0.75s and widens automatically if Discord sends a 429.
+const MIN_PATCH_GAP_MS = 750;
 const MAX_PATCH_GAP_MS = 5_000;
 const RATE_LIMIT_BUFFER_MS = 250;
 
