@@ -26,9 +26,10 @@ Không cần Spotify API. Không cần Spotify Premium. Chỉ cần Discord User
 
 ## ✨ Tính năng
 
-- **Lyrics realtime** — mỗi dòng hiện đúng thời điểm theo file LRC
+- **Lyrics realtime** — mỗi dòng hiện đúng thời điểm theo file LRC. Các dòng trống và dòng ghi chú từ LRCLIB (như `[Chorus]`, `(Instrumental)`, `♪`) được bỏ qua, nên status riêng của bạn không bị nháy giữa các dòng lyrics
+- **Khôi phục status của bạn** — nhớ custom status riêng của bạn và trả lại khi lyrics tạm dừng hoặc kết thúc
 - **Không cần cấu hình** — lần đầu chạy tự mở trình duyệt để nhập token
-- **Không bỏ sót dòng nào** — dùng queue tuần tự, tự retry khi bị rate limit
+- **Độ trễ thấp** — một tiến trình PowerShell chạy liên tục thay vì khởi động lại mỗi lần đọc. Các dòng lyrics đến nhanh được ghép chung trong giới hạn 128 ký tự của Discord, nên không bị mất dòng khi phải giãn thời gian cập nhật
 - **Không cần cài thêm gì** — phân phối dưới dạng file `.exe` standalone
 - **Lyrics miễn phí** — [LRCLIB](https://lrclib.net), không cần API key
 - **Không cần Spotify API** — đọc playback qua Windows SMTC, dùng được với tài khoản free
@@ -49,6 +50,8 @@ Vào trang [**Releases**](../../releases) và tải file `discord-lyrics-status.
 2. **Chạy** file `.exe` — lần đầu trình duyệt sẽ tự mở
 3. **Nhập Discord User Token** rồi nhấn *Lưu và khởi động*
 4. **Phát nhạc** trên Spotify — lyrics sẽ hiện lên Discord status theo thời gian thực
+
+> **Quan trọng:** Discord hiện khóa token theo trình duyệt tạo ra nó. Hãy lấy token từ **chính trình duyệt** đã mở trang setup. Nếu bạn lấy token từ trình duyệt khác hoặc từ app Discord desktop, Discord sẽ đăng xuất token chỉ sau vài giây. Muốn dùng trình duyệt khác, hãy mở địa chỉ setup hiển thị trên trang bằng trình duyệt đó trước.
 
 Token của bạn được lưu cục bộ tại `%APPDATA%\discord-lyrics-status\config.json`, không gửi đi đâu ngoài API của Discord.
 
@@ -97,11 +100,7 @@ npm install
 npm start
 ```
 
-Hoặc tạo file `.env` để bỏ qua bước setup trên trình duyệt:
-
-```env
-DISCORD_USER_TOKEN=your_discord_user_token_here
-```
+Trang setup chạy một lần vì app cần lưu thông tin trình duyệt cùng với token. Giá trị `DISCORD_USER_TOKEN` trong `.env` chỉ được dùng khi chưa có token lưu từ setup, và token vẫn phải được lấy từ chính trình duyệt đã mở trang setup.
 
 ---
 
@@ -145,7 +144,7 @@ Dùng user token vi phạm ToS của Discord. Tự chịu trách nhiệm khi s�
 Xóa file `%APPDATA%\discord-lyrics-status\config.json` rồi chạy lại app.
 
 **Không thấy lyrics / lyrics sai?**
-LRCLIB có thể chưa có bài đó. App sẽ hiển thị tên bài và nghệ sĩ thay thế.
+LRCLIB có thể chưa có bài đó. Status chỉ cập nhật khi lyrics đang phát, và custom status riêng của bạn sẽ hiện lại khi lyrics dừng. App không hiển thị tên bài.
 
 ---
 

@@ -26,9 +26,10 @@ No Spotify API key. No Spotify Premium. No setup beyond a single Discord token.
 
 ## ✨ Features
 
-- **Real-time lyrics** — each line fires at the exact timestamp from the LRC file
+- **Real-time lyrics** — each line fires at the exact timestamp from the LRC file. Empty lines and prompt lines from LRCLIB (like `[Chorus]`, `(Instrumental)`, `♪`) are ignored, so your own status does not flash between lyric lines
+- **Restores your status** — remembers your own Discord custom status and puts it back when lyrics pause or stop
 - **Zero config** — first launch opens a browser setup page to enter your token
-- **No dropped lines** — a sequential queue retries on rate limits instead of skipping
+- **Low latency** — one long-lived PowerShell watcher replaces per-poll startup. Fast lyric lines are joined under Discord's 128-character limit, so no line is skipped when updates must be spaced out
 - **No dependencies to install** — distributed as a single standalone `.exe`
 - **Free lyrics source** — [LRCLIB](https://lrclib.net), no API key required
 - **No Spotify API** — reads playback via Windows SMTC, works with free accounts
@@ -49,6 +50,8 @@ Go to the [**Releases**](../../releases) page and download `discord-lyrics-statu
 2. **Run** the `.exe` — a browser window will open automatically on first launch
 3. **Enter your Discord User Token** and click *Save & Start*
 4. **Play music** on Spotify — lyrics will appear on your Discord status in real time
+
+> **Important:** Discord now ties a user token to the browser that created it. Get the token from the **same browser** that opened the setup page. If you copy the token from another browser or from the Discord desktop app, Discord will sign the token out within seconds. To use another browser, open the setup address shown on the page in that browser first.
 
 Your token is stored locally at `%APPDATA%\discord-lyrics-status\config.json` and never sent anywhere other than Discord's own API.
 
@@ -97,11 +100,7 @@ npm install
 npm start
 ```
 
-Alternatively, create a `.env` file to skip the browser setup:
-
-```env
-DISCORD_USER_TOKEN=your_discord_user_token_here
-```
+The setup page runs once because the app must save your browser details together with the token. A `DISCORD_USER_TOKEN` value in `.env` is only used when no token was saved from setup, and the token still has to come from the browser that opened the setup page.
 
 ---
 
@@ -145,7 +144,7 @@ Using a user token is against Discord's ToS. Use at your own risk.
 Delete `%APPDATA%\discord-lyrics-status\config.json` and relaunch the app.
 
 **Lyrics are not showing / wrong lyrics?**
-LRCLIB may not have the track. The status will fall back to showing the track name and artist.
+LRCLIB may not have the track. The status is only updated while lyrics are playing, and your own custom status comes back when lyrics stop. The app never shows the track name.
 
 ---
 
