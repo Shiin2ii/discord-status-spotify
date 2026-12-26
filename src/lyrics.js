@@ -18,6 +18,54 @@ function cacheSet(key, value) {
 
 // ── LRC parser ────────────────────────────────────────────────────────────────
 
+// Prompt lines that LRCLIB files sometimes contain on timed lines: section
+// labels like [Chorus] or (Instrumental), repeat marks like (x2), and empty or
+// symbol-only lines like "♪" or "...". They are not lyrics, so they are skipped.
+const PROMPT_WORDS = new Set([
+  'intro', 'outro', 'verse', 'pre', 'post', 'chorus', 'hook', 'bridge',
+  'refrain', 'interlude', 'instrumental', 'break', 'breakdown', 'drop',
+  'solo', 'guitar', 'drum', 'piano', 'bass', 'music', 'musical', 'skit',
+  'spoken', 'talking', 'applause', 'fade', 'end', 'part', 'repeat', 'x',
+]);
+const BARE_PROMPT =
+  /^(?:instrumental|music|interlude|musical interlude|intro|outro|chorus|pre[- ]?chorus|post[- ]?chorus|verse|bridge|hook|refrain|break|breakdown|guitar solo|drum solo|piano solo|solo|skit|applause)(?:\s*\d+)?$/i;
+const REPEAT_PROMPT =
+  /^(?:(?:x|×)\s*\d+|\d+\s*(?:x|×)|x|repeat(?:\s+\d+(?:\s*times?)?)?)$/i;
+
+function stripTrailingPunctuation(text) {
+  return text.replace(/[:.\-–—]+$/, '').trim();
+}
+
+/** True when every word is a section keyword or a number, e.g. "Verse 1". */
+function isPromptLabel(text) {
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length === 0 || !words.some((w) => /\p{L}/u.test(w))) return false;
+  return words.every(
+    (w) => /^\d+$/.test(w) || /^(?:x|×)\d+$/.test(w) || /^\d+(?:x|×)$/.test(w) || PROMPT_WORDS.has(w)
+  );
+}
+
+/** True for empty lines and non-lyric prompt lines (markers, labels, symbols). */
+function isPromptLine(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  // No letters or numbers at all: "♪", "♫", "...", "—".
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return true;
+
+  // Wrapped prompt: "[Chorus]", "(Instrumental)", "[Verse 1: Artist]", "(x2)".
+  const wrapped = trimmed.match(/^[\[(]([^\[\]()]+)[\])]$/);
+  if (wrapped) {
+    const inner = wrapped[1].trim();
+    if (!/[\p{L}\p{N}]/u.test(inner)) return true;
+    if (isPromptLabel(inner) || REPEAT_PROMPT.test(stripTrailingPunctuation(inner))) return true;
+    const head = inner.split(/[:\-–—]/)[0].trim();
+    if (head !== inner && isPromptLabel(head)) return true;
+  }
+
+  // Bare prompt: "Instrumental", "Chorus:", "x2".
+  return BARE_PROMPT.test(trimmed) || REPEAT_PROMPT.test(trimmed);
+}
+
 /** Convert a fractional-seconds string ("3", "34", "345") to milliseconds. */
 function fractionToMs(frac) {
   if (!frac) return 0;
@@ -40,6 +88,8 @@ function parseLRC(lrc) {
     if (tags.length === 0) continue;
 
     const text = rawLine.replace(timeTag, '').replace(wordTag, '').trim();
+    // Skip empty and prompt lines so they never clear the current lyric.
+    if (isPromptLine(text)) continue;
 
     for (const [, mm, ss, frac] of tags) {
       const ms =

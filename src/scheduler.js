@@ -46,9 +46,6 @@ export class LyricScheduler {
       this.#timers.push(t);
     } else if (this.#lyrics.length > 0) {
       console.log('[Scheduler] No past lines found — waiting for first lyric line.');
-      // Nothing has played yet (start, replay or seek) — clear any old lyric.
-      const t = setTimeout(() => this.#onLineChange({ timeMs: progressMs, text: '' }), 0);
-      this.#timers.push(t);
     }
 
     // Schedule all future lines

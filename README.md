@@ -26,7 +26,7 @@ No Spotify API key. No Spotify Premium. No setup beyond a single Discord token.
 
 ## ✨ Features
 
-- **Real-time lyrics** — each line fires at the exact timestamp from the LRC file
+- **Real-time lyrics** — each line fires at the exact timestamp from the LRC file. Empty lines and prompt lines from LRCLIB (like `[Chorus]`, `(Instrumental)`, `♪`) are ignored, so your own status does not flash between lyric lines
 - **Restores your status** — remembers your own Discord custom status and puts it back when lyrics pause or stop
 - **Zero config** — first launch opens a browser setup page to enter your token
 - **Low latency** — one long-lived PowerShell watcher replaces per-poll startup. Fast lyric lines are joined under Discord's 128-character limit, so no line is skipped when updates must be spaced out

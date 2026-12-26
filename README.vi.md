@@ -26,7 +26,7 @@ Không cần Spotify API. Không cần Spotify Premium. Chỉ cần Discord User
 
 ## ✨ Tính năng
 
-- **Lyrics realtime** — mỗi dòng hiện đúng thời điểm theo file LRC
+- **Lyrics realtime** — mỗi dòng hiện đúng thời điểm theo file LRC. Các dòng trống và dòng ghi chú từ LRCLIB (như `[Chorus]`, `(Instrumental)`, `♪`) được bỏ qua, nên status riêng của bạn không bị nháy giữa các dòng lyrics
 - **Khôi phục status của bạn** — nhớ custom status riêng của bạn và trả lại khi lyrics tạm dừng hoặc kết thúc
 - **Không cần cấu hình** — lần đầu chạy tự mở trình duyệt để nhập token
 - **Độ trễ thấp** — một tiến trình PowerShell chạy liên tục thay vì khởi động lại mỗi lần đọc. Các dòng lyrics đến nhanh được ghép chung trong giới hạn 128 ký tự của Discord, nên không bị mất dòng khi phải giãn thời gian cập nhật

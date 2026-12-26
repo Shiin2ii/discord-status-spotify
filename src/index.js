@@ -38,11 +38,9 @@ function stopScheduler() {
 async function onLineChange(line) {
   const text = censorText(line.text?.trim() || '');
 
-  // Instrumental / empty line: no lyrics playing → restore the user's status.
-  if (!text) {
-    clearCustomStatus();
-    return;
-  }
+  // Empty or prompt line: keep the last lyric on Discord. Restoring the user's
+  // status here makes it flash between lyric lines.
+  if (!text) return;
 
   const display = text.length >= 2 ? text : `${text} ♪`;
 
